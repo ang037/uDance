@@ -4,6 +4,8 @@ from pathlib import Path
 
 import numpy as np
 
+from uDance import strip_copy_suffix
+
 
 class PoolAlignmentWorker:
     subalignment_length = None
@@ -18,13 +20,31 @@ class PoolAlignmentWorker:
         cls.fa_dict = fa_dict
         cls.basename = basename
 
-    #  TODO raise error if directory exists
+    # TODO raise error if directory exists
     @classmethod
     def worker(cls, sp_path):
         with open(sp_path) as file:
             species = file.readlines()
             species = set([line.rstrip() for line in species])
-        partition_aln = {key: cls.fa_dict[key] for key in species if key in cls.fa_dict}
+
+        # Build a reverse index: base-name -> list of MSA keys that map to it.
+        # This lets multicopy backbone sequences (e.g. SpeciesA_1, SpeciesA_2)
+        # be matched to the single-copy backbone tree label (SpeciesA).
+        base_to_copies = {}
+        for key in cls.fa_dict:
+            base = strip_copy_suffix(key)
+            if base in species and base != key:
+                base_to_copies.setdefault(base, []).append(key)
+
+        partition_aln = {}
+        for sp in species:
+            if sp in cls.fa_dict:
+                # Exact match: single-copy backbone tip or query sequence.
+                partition_aln[sp] = cls.fa_dict[sp]
+            elif sp in base_to_copies:
+                # Multicopy backbone tip: include all copies with original names.
+                for copy_key in base_to_copies[sp]:
+                    partition_aln[copy_key] = cls.fa_dict[copy_key]
         partition_output_dir = os.path.dirname(sp_path)
         if len(partition_aln) < 4:
             return None
@@ -32,10 +52,17 @@ class PoolAlignmentWorker:
         not_all_gap = np.array([False] * aln_length)
         for s in partition_aln.values():
             not_all_gap = np.logical_or(not_all_gap, (s != b'-'))
+        # removelist = []
+        # for k, v in partition_aln.items():
+        #     ungapped = v[not_all_gap]
+        #     if sum(ungapped != b'-') >= 75:
+        #         partition_aln[k] = ungapped
+        #     else:
+        #         removelist.append(k)
         removelist = []
         for k, v in partition_aln.items():
             ungapped = v[not_all_gap]
-            if sum(ungapped != b'-') >= 75:
+            if sum(ungapped != b'-') >= cls.fragment_length:
                 partition_aln[k] = ungapped
             else:
                 removelist.append(k)

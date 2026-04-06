@@ -8,19 +8,16 @@ import treeswift as ts
 from statistics import median
 from kmeans1d import cluster
 
+from uDance import strip_copy_suffix
 from uDance.expand_dedupe_newick import expand_dedupe_newick
 
 
 class PoolAstralWorker:
     options = None
-    astral_libdir = None
-    astral_mp_exec = None
 
     @classmethod
-    def set_class_attributes(cls, options, astral_mp_exec, astral_libdir):
+    def set_class_attributes(cls, options):
         cls.options = options
-        cls.astral_mp_exec = astral_mp_exec
-        cls.astral_libdir = astral_libdir
 
     @classmethod
     def worker(cls, partition_output_dir):
@@ -31,6 +28,11 @@ class PoolAstralWorker:
             extracted_tree = backbone_tree.extract_tree_with(jlabs)
             input_tree_path = join(partition_output_dir, 'astral_input.trees')
             extracted_tree.write_tree_newick(input_tree_path)
+            # Write an identity imap.txt so blinference can always rely on it.
+            imap_path = join(partition_output_dir, 'imap.txt')
+            with open(imap_path, 'w') as imap_f:
+                for lab in sorted(jlabs):
+                    imap_f.write('%s\t%s\n' % (lab, lab))
             for i in ['incremental', 'updates']:
                 newick_path = join(partition_output_dir, 'astral_output.%s.nwk' % i)
                 extracted_tree.write_tree_newick(newick_path)
@@ -94,6 +96,12 @@ class PoolAstralWorker:
             }
         else:
             confident_trees = {gene: ts.read_tree_newick(tstr) for gene, tstr in genetrees.items()}
+        # Load backbone species once; used both for anchor protection and imap.
+        try:
+            backbone_species = set(ts.read_tree_newick(join(partition_output_dir, 'astral_constraint.nwk')).labels())
+        except Exception:
+            backbone_species = set()
+
         # remove low occupancy sequences from all gene trees
         occups = dict()
         for gn, t in confident_trees.items():
@@ -104,10 +112,10 @@ class PoolAstralWorker:
                 else:
                     occups[l] += 1
         low_occups = set([tag for tag in occups if occups[tag] < cls.options.occupancy_threshold])
-        try:
-            anchor_seqs = set(ts.read_tree_newick(join(partition_output_dir, 'astral_constraint.nwk')).labels())
-        except:
-            anchor_seqs = set()
+        # Protect backbone species and all their multicopy variants (e.g. SpeciesA_1,
+        # SpeciesA_2) from the low-occupancy filter: each copy may individually appear
+        # in few gene trees, but together they represent a backbone species.
+        anchor_seqs = backbone_species | {tip for tip in occups if strip_copy_suffix(tip) in backbone_species}
         low_occups = list(low_occups.difference(anchor_seqs))
         if len(low_occups) > 0:
             print('In cluster %s, following low occupancy sequences are removed.' % partition_output_dir, file=stderr)
@@ -130,6 +138,21 @@ class PoolAstralWorker:
             expanded_trees.append(extreepath)
             with open(extreepath, 'w') as out:
                 out.write(str(confident_trees[gene]) + '\n')
+
+        # Build imap.txt: maps each gene-tree tip to its species name.
+        # Multicopy backbone copies (SpeciesA_1, SpeciesA_2) map to their base
+        # species (SpeciesA); everything else maps to itself.
+        all_final_tips = set()
+        for t in confident_trees.values():
+            for leaf in t.traverse_postorder(internal=False):
+                all_final_tips.add(leaf.label)
+        imap_path = join(partition_output_dir, 'imap.txt')
+        with open(imap_path, 'w') as imap_f:
+            for tip in sorted(all_final_tips):
+                base = strip_copy_suffix(tip)
+                species_name = base if base in backbone_species else tip
+                imap_f.write('%s\t%s\n' % (tip, species_name))
+
         astral_input_file = join(partition_output_dir, 'astral_input.trees')
 
         with open(astral_input_file, 'wb') as wfd:
@@ -153,35 +176,22 @@ class PoolAstralWorker:
             astral_log_file[mtd] = join(partition_output_dir, 'astral.%s.log' % mtd)
             if not Path(astral_const_file[mtd]).is_file():
                 s = [
-                    'java',
-                    '-Xmx%sM' % cls.options.memory,
-                    '-Djava.library.path=%s' % cls.astral_libdir,
-                    '-jar',
-                    cls.astral_mp_exec,
-                    '-i',
-                    astral_input_file,
-                    '-o',
-                    astral_output_file[mtd],
+                    'astral-pro',
+                    '-i', astral_input_file,
+                    '-o', str(astral_output_file[mtd]),
+                    '-a', imap_path,
                     '-C',
-                    '-T',
-                    str(cls.options.num_thread),
+                    '-t', str(cls.options.num_thread),
                 ]
             else:
                 s = [
-                    'java',
-                    '-Xmx%sM' % cls.options.memory,
-                    '-Djava.library.path=%s' % cls.astral_libdir,
-                    '-jar',
-                    cls.astral_mp_exec,
-                    '-i',
-                    astral_input_file,
-                    '-o',
-                    astral_output_file[mtd],
-                    '-j',
-                    astral_const_file[mtd],
+                    'astral-pro',
+                    '-i', astral_input_file,
+                    '-o', str(astral_output_file[mtd]),
+                    '-a', imap_path,
+                    '--constraint', astral_const_file[mtd],
                     '-C',
-                    '-T',
-                    str(cls.options.num_thread),
+                    '-t', str(cls.options.num_thread),
                 ]
 
             with open(astral_log_file[mtd], 'w') as lg:
@@ -197,6 +207,14 @@ class PoolAstralWorker:
                         )
                         exit(p.returncode)
                     # print(astral_stdout)
+                # ASTRAL-Pro writes "[&R] (...)" (rooted) but stitch.py
+                # expects an unrooted (trifurcating) newick. Strip the tag.
+                nwk_path = str(astral_output_file[mtd])
+                with open(nwk_path, 'r') as _f:
+                    _content = _f.read()
+                _content = _content.replace('[&R] ', '').replace('[&R]', '')
+                with open(nwk_path, 'w') as _f:
+                    _f.write(_content)
         # if cls.options.use_gpu:
         #     gpu_opt = ""
         # else:

@@ -1,4 +1,5 @@
 from uDance.fasta2dic import fasta2dic
+from uDance import strip_copy_suffix
 from os import listdir
 from os.path import isfile, join, splitext
 
@@ -14,8 +15,12 @@ def count_occupancy(alndir, protein):
         fa_dict = fasta2dic(aln_input_file, protein, False)
         num_genes += 1
         for k in fa_dict.keys():
-            if k in occupancy:
-                occupancy[k] += 1
+            # Credit occupancy to the base species name so that multicopy MSA
+            # sequences (e.g. SpeciesA_1, SpeciesA_2) correctly increment the
+            # occupancy counter for the backbone tree label (SpeciesA).
+            base = strip_copy_suffix(k)
+            if base in occupancy:
+                occupancy[base] += 1
             else:
-                occupancy[k] = 1
+                occupancy[base] = 1
     return occupancy, num_genes

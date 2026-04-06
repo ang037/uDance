@@ -1,0 +1,60 @@
+workdir: "/home/ang037@AD.UCSD.EDU/MAGNET_repo/results/udance"
+chartype: "nuc"
+backbone: "tree"
+
+resources:
+  large_memory: 16000
+  cores: 64
+
+# trim_config:
+#   percent_nongap: 0.05
+
+trim_config:
+  percent_nongap: 0.001   # very permissive for short test sequences
+
+mainlines_config:
+  n: 100
+  length: 5000
+
+backbone_filtering: False
+
+apples_config:
+  method: FM
+  filter: 0.2
+  base: 25
+  overlap: 0.05
+
+prep_config:
+  edge_thr: 0.02
+  cluster_size: "auto"
+  sublength: 100
+  fraglength: 75
+  pruneafter: 9000
+  min_placements: 0
+
+# prep_config:
+#   cluster_size: 6    # total taxa = 10 backbone + 3 query
+#   edge_thr: 0.0
+#   sublength: 1
+#   fraglength: 0
+#   pruneafter: 9
+#   min_placements: 0
+
+infer_config:
+  method: "raxml-8"
+  numstart: 2
+  numthread: 1
+
+# refine_config:
+#   contract: 0.33
+#   occupancy: 0
+#   outlier_sizelimit: 0.2
+#   outlier_difference: 0.1
+#   infer_branchlen: False
+
+refine_config:
+  contract: 0.0          # no branch contraction
+  occupancy: 0           # no occupancy filtering
+  outlier_sizelimit: 0.2
+  outlier_difference: 0.1
+  infer_branchlen: False

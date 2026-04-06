@@ -34,16 +34,20 @@ ls $ALNDIR | while read aln; do
 done
 # concatenate all alignments
 seqkit concat --quiet -w 0 $(cat $TDR/alnpaths.txt) | gzip -c - > $TDR/concat.fa.gz
-# order it so that bacbone sequences are the first N records
-(seqkit grep -f <(nw_labels -I $BBONE) -w 0 --quiet $TDR/concat.fa.gz; seqkit grep -v -f <(nw_labels -I $BBONE) -w 0 --quiet $TDR/concat.fa.gz) | gzip -c - >  $TDR/concat_ordered.fa.gz
-# Duplicate map is written to OUTDIR.
-# TODO should we replace N's with dashes?
-gzip -cd $TDR/concat_ordered.fa.gz | seqkit rmdup --quiet -s -i -w 0 -D $OUTDIR/rm_map.txt | gzip -c - > $TDR/concat_dedupe.fa.gz
-rm $TDR/concat_ordered.fa.gz
-# extract backbone and query alignments from deduplicated alignment
-seqkit grep -f <(nw_labels -I $BBONE) $TDR/concat_dedupe.fa.gz -w 0 --quiet -o $OUTDIR/placement/backbone.fa
-seqkit grep -v -f <(nw_labels -I $BBONE) $TDR/concat_dedupe.fa.gz -w 0 --quiet -o $OUTDIR/placement/query.fa
-rm $TDR/concat_dedupe.fa.gz
+# Split into backbone.fa (single-copy, species names) and queries_raw.fa.
+# Uses suffix-aware matching so multicopy backbone sequences (e.g. genome_1_0,
+# genome_1_1) are recognised as belonging to backbone species genome_1.
+# The best representative copy is selected per species and renamed to the
+# species name so it aligns with the single-copy backbone tree.
+python uDance/split_placement_fasta.py \
+    --input    $TDR/concat.fa.gz \
+    --tree     $BBONE \
+    --backbone-out $OUTDIR/placement/backbone.fa \
+    --query-out    $TDR/queries_raw.fa
+# Deduplicate query sequences only; write duplicate map for stitch step.
+seqkit rmdup --quiet -s -i -w 0 -D $OUTDIR/rm_map.txt \
+    $TDR/queries_raw.fa -w 0 -o $OUTDIR/placement/query.fa
+rm $TDR/concat.fa.gz $TDR/queries_raw.fa
 
 grep ">" $OUTDIR/placement/backbone.fa | sed "s/>//g" > $TDR/backbone_id_dedup.txt
 mapfile -t < $TDR/backbone_id_dedup.txt
@@ -51,9 +55,22 @@ mapfile -t < $TDR/backbone_id_dedup.txt
 # backbone tree with duplicates removed. This tree might potentially have polytomies.
 # Polytomies need to be resolved as its required for APPLES-2 (FastTree).
 # TODO resolution using raxml
-nw_prune -v <(nw_topology -bI $BBONE) "${MAPFILE[@]}" > $TDR/backbone.tree
-python -c "import treeswift as ts; t=ts.read_tree_newick(\"$TDR/backbone.tree\"); \
-          [c.resolve_polytomies() for c in t.root.children]; print(t)" > $OUTDIR/placement/backbone.tree
+# Extract backbone subtree in pure Python, resolve polytomies, and clamp all
+# non-finite or non-positive branch lengths to 1e-6 so that APPLES-2 does not
+# crash on inf/nan/zero-length edges (JC-correction overflow etc.).
+python -c "
+import treeswift as ts, math, sys
+backbone_labels = set(line.strip() for line in open('$TDR/backbone_id_dedup.txt') if line.strip())
+t = ts.read_tree_newick(open('$BBONE').read())
+t = t.extract_tree_with(labels=backbone_labels, suppress_unifurcations=True)
+t.is_rooted = False
+for c in t.root.children:
+    c.resolve_polytomies()
+for n in t.traverse_postorder():
+    if n.edge_length is None or not math.isfinite(n.edge_length) or n.edge_length <= 0:
+        n.edge_length = 1e-6
+sys.stdout.write(str(t) + '\n')
+" > $OUTDIR/placement/backbone.tree
 
 if [[ "$FILTERING" == "False" ]]; then
   printf "Skipping backbone filtering"

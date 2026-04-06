@@ -44,10 +44,16 @@ class MaxqsStrat(StitchStrat):
         for s in ['incremental', 'updates']:
             logfile = join(output_dir, cluster, 'astral.%s.log' % s)
             with open(logfile, 'r') as f:
-                for lines in f.readlines():
-                    if lines.startswith('Final quartet score'):
-                        qsdict[s] = int(lines.strip().split(' ')[4])
-                        break
+                for line in f.readlines():
+                    # ASTRAL-MP:  "Final quartet score is XXXX"
+                    if line.startswith('Final quartet score'):
+                        qsdict[s] = int(line.strip().split()[4])
+                    # ASTRAL-Pro3: "Score: XXXX" (last occurrence is the final score)
+                    elif line.startswith('Score:'):
+                        try:
+                            qsdict[s] = int(line.strip().split()[1])
+                        except (IndexError, ValueError):
+                            pass
         with open(join(output_dir, cluster, 'quartet_scores.json'), 'w') as f:
             json.dump(qsdict, f)
         if qsdict['incremental'] > qsdict['updates']:

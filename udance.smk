@@ -148,12 +148,14 @@ if config["backbone"] != "tree":
             '''
 else:
     rule copybb:
-        input: os.path.join(outdir,"backbone/0/done.txt")
+        input:
+            done = os.path.join(outdir,"backbone/0/done.txt"),
+            bb   = input_bbone
         output: bbone = bbone
         benchmark: "%s/benchmarks/refine_copy_bb.txt" % outdir
         shell:
             '''
-                cp {input_bbone} {output.bbone}
+                cp {input.bb} {output.bbone}
             '''
 
 rule placement_prep:
@@ -174,8 +176,8 @@ rule placement_prep:
     shell:
         """
             (
-            bash uDance/create_concat_alignment.sh {input.ind} {input.b} {outdir} {params.char} {resources.cpus} {params.f} {params.m} {params.b} {params.v} {params.filtering}
-            ) >> {udance_logpath} 2>&1            
+            bash /home/ang037@AD.UCSD.EDU/uDance/uDance/create_concat_alignment.sh {input.ind} {input.b} {outdir} {params.char} {resources.cpus} {params.f} {params.m} {params.b} {params.v} {params.filtering}    
+            ) >> {udance_logpath} 2>&1       
         """
 
 rule placement:
@@ -314,16 +316,18 @@ rule blinference:
     benchmark: "%s/benchmarks/blinference.{cluster}.txt" % outdir
     shell:
         '''
-            pwdd=`pwd`
             for approach in incremental updates; do
                 if [ -f  {outdir}/udance/{wildcards.cluster}/skip_partition ] ; then
                     cp {outdir}/udance/{wildcards.cluster}/astral_output.$approach.nwk {outdir}/udance/{wildcards.cluster}/astral_output.$approach.nwk.bl
                 else
-                    java -Xmx{resources.mem_mb}M -Djava.library.path=$pwdd/uDance/tools/ASTRAL/lib/ -jar $pwdd/uDance/tools/ASTRAL/astralmp.5.17.2.jar \
+                    astral-pro \
                         -q {outdir}/udance/{wildcards.cluster}/astral_output.$approach.nwk \
                         -i {outdir}/udance/{wildcards.cluster}/astral_input.trees \
+                        -a {outdir}/udance/{wildcards.cluster}/imap.txt \
                         -o {outdir}/udance/{wildcards.cluster}/astral_output.$approach.nwk.bl \
-                        -C -T {resources.cpus} -u > {outdir}/udance/{wildcards.cluster}/astral.$approach.log.bl 2>&1
+                        -C -t {resources.cpus} -u > {outdir}/udance/{wildcards.cluster}/astral.$approach.log.bl 2>&1
+                    # ASTRAL-Pro writes "[&R] ..." (rooted); strip so stitch sees unrooted tree
+                    sed -i 's/\[&R\] //g; s/\[&R\]//g' {outdir}/udance/{wildcards.cluster}/astral_output.$approach.nwk.bl
                     mv {outdir}/udance/{wildcards.cluster}/astral_output.$approach.nwk.bl {outdir}/udance/{wildcards.cluster}/astral_output.$approach.nwk.bl.falsesupport
                     python uDance/transfer_supports.py {outdir}/udance/{wildcards.cluster}/astral_output.$approach.nwk {outdir}/udance/{wildcards.cluster}/astral_output.$approach.nwk.bl.falsesupport > {outdir}/udance/{wildcards.cluster}/astral_output.$approach.nwk.bl
                 fi
